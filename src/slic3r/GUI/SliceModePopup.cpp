@@ -85,11 +85,10 @@ void SliceModePopup::update_metrics()
 
     m_std_rect    = wxRect(pad, pad, width - pad * 2, row_h);
     m_custom_rect = wxRect(pad, pad + row_h + row_gap, width - pad * 2, row_h);
-    const wxSize size(width, pad * 2 + row_h * 2 + row_gap);
-    SetSize(size);
-    // Match the rounded border painted in on_paint: without the window shape
-    // the square background fill shows through the four corners.
-    SetShape(MakeRoundedRegion(size, FromDIP(8)));
+    SetSize(wxSize(width, pad * 2 + row_h * 2 + row_gap));
+    // NOTE: the window shape is applied in ShowFor() after the popup is shown.
+    // On wxGTK the (override-redirect) popup has no GdkWindow before it is
+    // realized, so SetShape() here would silently fail.
 }
 
 void SliceModePopup::ShowFor(const std::vector<wxWindow*> &anchors, wxWindow *align_to)
@@ -98,9 +97,19 @@ void SliceModePopup::ShowFor(const std::vector<wxWindow*> &anchors, wxWindow *al
         return;
     m_anchors = anchors;
     update_metrics();
-    const wxPoint bottom_right = align_to->ClientToScreen(wxPoint(align_to->GetSize().x, align_to->GetSize().y));
-    SetPosition(wxPoint(bottom_right.x - GetSize().x, bottom_right.y + FromDIP(4)));
+    // Position() is wxPopupWindow's placement API (same one SidePopup uses).
+    // On wxGTK the generic SetPosition()+Show() path does not reliably place an
+    // override-redirect popup: it can come up misplaced over the anchor button
+    // and swallow its clicks. Position() places the popup at pt.y + size.y and
+    // flips it above the anchor when there is no room below.
+    const wxPoint anchor_tl = align_to->ClientToScreen(wxPoint(0, 0));
+    const int     x         = anchor_tl.x + align_to->GetSize().x - GetSize().x;
+    Position(wxPoint(x, anchor_tl.y), wxSize(0, align_to->GetSize().y + FromDIP(4)));
     Show();
+    // Match the rounded border painted in on_paint: without the window shape
+    // the square background fill shows through the four corners. Applied after
+    // Show() so the GdkWindow exists on wxGTK too.
+    SetShape(MakeRoundedRegion(GetSize(), FromDIP(8)));
     m_timer.Start(200);
     Refresh();
 }
@@ -144,8 +153,13 @@ void SliceModePopup::on_left_up(wxMouseEvent &evt)
         FlowType::set_grouping_mode(FILAMENT_GROUPING_STANDARD);
     else if (m_custom_rect.Contains(evt.GetPosition()))
         FlowType::set_grouping_mode(FILAMENT_GROUPING_CUSTOM);
-    else
+    else {
+        // Clicked the card but not a row: close the popup instead of silently
+        // swallowing the click (the click cannot be forwarded to the window
+        // underneath, but the next one reaches the button again).
+        HidePopup();
         return;
+    }
     Refresh();
 }
 
